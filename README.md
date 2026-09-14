@@ -2,7 +2,7 @@
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue) ![Node](https://img.shields.io/badge/node-%3E%3D20-brightgreen) ![MCP](https://img.shields.io/badge/Model_Context_Protocol-server-black)
 
-Put a cite-or-refuse answer box on your docs, from the chat where you already work. Ask your agent to add cited answers to a site and this server does the whole onboarding: register the domain, prove you own it, crawl the pages, and hand back a one-line embed. No dashboard, no operator.
+Put a cite-or-refuse answer box on your docs, from the chat where you already work. Ask your agent to add cited answers to a site and this server does the whole onboarding: register the domain, prove you own it (a DNS record, a file, or a homepage tag, whichever is easiest, and an agent with write access can place the file or tag itself), crawl the pages, and hand back a one-line embed. No dashboard, no operator.
 
 ## What AnswerHatch is
 
@@ -57,13 +57,13 @@ In your agent, just ask:
 ```
 You:    Sign me up and add cited answers to docs.example.com
 Agent:  (answerhatch_signup, then answerhatch_create_tenant)
-        Account created. Publish this TXT record to prove you own the domain:
-          name:  _answerhatch.docs.example.com
-          type:  TXT
-          value: ah-verify-...
-You:    published
+        Account created. Prove control of docs.example.com by any one of a DNS
+        record, a file, or a homepage meta tag. You have write access to the
+        repo, so I'll drop in the file:
+          docs.example.com/.well-known/answerhatch-challenge.txt  ->  ah-verify-...
+        (commits the file and deploys)
 Agent:  (answerhatch_start_crawl, then polls answerhatch_status)
-        Live. Paste this into your site:
+        Verified by file. Live. Paste this into your site:
           <script async src="https://cdn.answerhatch.com/api/widget.js"
             data-agency="..." data-key="..." data-env="prod"></script>
 You:    start a professional subscription
@@ -72,7 +72,7 @@ Agent:  (answerhatch_subscribe)
           https://checkout.stripe.com/...
 ```
 
-The tools enforce the order the API requires (register, prove ownership, then crawl) and each one tells the agent what to do next, so the agent drives the whole flow without you touching a console.
+The tools enforce the order the API requires (register, prove control, then crawl) and each one tells the agent what to do next, so the agent drives the whole flow without you touching a console. Proof of control takes three forms, so the agent picks the one it can act on: a DNS TXT record, a file at `/.well-known/answerhatch-challenge.txt`, or a `<meta name="answerhatch-verify">` tag on the homepage.
 
 ## Tools
 
@@ -80,8 +80,8 @@ The tools enforce the order the API requires (register, prove ownership, then cr
 |---|---|
 | `answerhatch_signup` | Create a new account and sign in, so onboarding runs without leaving the agent. Use `answerhatch_login` instead if you already have one. |
 | `answerhatch_login` | Sign in with email and password; holds the bearer token for the session. Skip it if `ANSWERHATCH_TOKEN` is set. |
-| `answerhatch_create_tenant` | Register one domain and return its DNS TXT record. The crawl does not start here. |
-| `answerhatch_start_crawl` | Start the crawl once the TXT record is published. If it is not visible yet, returns the record again to retry. |
+| `answerhatch_create_tenant` | Register one domain and return three ways to prove control: a DNS TXT record, a well-known file, or a homepage meta tag. Any one is enough. The crawl does not start here. |
+| `answerhatch_start_crawl` | Start the crawl once one proof is published. If none is visible yet, returns all three options again to retry. |
 | `answerhatch_status` | Report lifecycle stage, pages crawled, and verification. When the site is live it returns the embed snippet. |
 | `answerhatch_subscribe` | Start a paid subscription and return a Stripe checkout link. The card is entered on Stripe's page, never in the agent. 14-day free trial. |
 

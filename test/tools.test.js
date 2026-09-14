@@ -162,15 +162,25 @@ test("subscribe surfaces an already-subscribed conflict", async () => {
   assert.equal(text(result), "you already have a subscription; contact us to change plans");
 });
 
-test("create_tenant returns the tenant id and the exact TXT record", async () => {
+test("create_tenant returns the tenant id and all three proof options", async () => {
   process.env.ANSWERHATCH_TOKEN = ENV_TOKEN;
   const calls = stubFetch({
     "POST /api/v1/tenants": {
       status: 200,
       body: {
         tenant_id: "t-204",
-        verify: { record: "_answerhatch.example.com", type: "TXT", value: VERIFY_VALUE },
-        next: "add the TXT record then POST /api/v1/tenants/t-204/crawl",
+        verify: {
+          token: VERIFY_VALUE,
+          record: "_answerhatch.example.com",
+          type: "TXT",
+          value: VERIFY_VALUE,
+          methods: [
+            { method: "dns", record: "_answerhatch.example.com", type: "TXT", value: VERIFY_VALUE },
+            { method: "file", url: "https://example.com/.well-known/answerhatch-challenge.txt", content: VERIFY_VALUE },
+            { method: "meta", url: "https://example.com/", tag: '<meta name="answerhatch-verify" content="' + VERIFY_VALUE + '">' },
+          ],
+        },
+        next: "publish any one proof then POST /api/v1/tenants/t-204/crawl",
       },
     },
   });
@@ -182,8 +192,11 @@ test("create_tenant returns the tenant id and the exact TXT record", async () =>
   const body = text(result);
   assert.equal(result.isError, undefined);
   assert.match(body, /Tenant t-204 registered for example\.com/);
+  // all three methods are offered, DNS record and both HTTP proofs
   assert.match(body, /name: {2}_answerhatch\.example\.com/);
   assert.match(body, /type: {2}TXT/);
+  assert.match(body, /\.well-known\/answerhatch-challenge\.txt/);
+  assert.match(body, /<meta name="answerhatch-verify"/);
   assert.ok(body.includes(VERIFY_VALUE));
   assert.match(body, /answerhatch_start_crawl/);
   assert.deepEqual(calls[0].body, { domain: "example.com", pages: 250 });
@@ -217,7 +230,7 @@ test("start_crawl queues the crawl on 202", async () => {
   assert.equal(calls[0].headers.authorization, "Bearer " + ENV_TOKEN);
 });
 
-test("start_crawl on 409 returns the record and publish-then-retry", async () => {
+test("start_crawl on 409 returns all three proofs and publish-then-retry", async () => {
   process.env.ANSWERHATCH_TOKEN = ENV_TOKEN;
   stubFetch({
     "POST /api/v1/tenants/t-204/crawl": {
@@ -227,6 +240,11 @@ test("start_crawl on 409 returns the record and publish-then-retry", async () =>
         record: "_answerhatch.example.com",
         type: "TXT",
         value: VERIFY_VALUE,
+        methods: [
+          { method: "dns", record: "_answerhatch.example.com", type: "TXT", value: VERIFY_VALUE },
+          { method: "file", url: "https://example.com/.well-known/answerhatch-challenge.txt", content: VERIFY_VALUE },
+          { method: "meta", url: "https://example.com/", tag: '<meta name="answerhatch-verify" content="' + VERIFY_VALUE + '">' },
+        ],
       },
     },
   });
@@ -234,8 +252,10 @@ test("start_crawl on 409 returns the record and publish-then-retry", async () =>
   const body = text(result);
   assert.equal(result.isError, undefined, "409 is an expected state, not a tool failure");
   assert.match(body, /domain not verified/);
-  assert.match(body, /Publish this record, then retry answerhatch_start_crawl/);
+  assert.match(body, /Publish any ONE of these proofs, then retry answerhatch_start_crawl/);
   assert.match(body, /name: {2}_answerhatch\.example\.com/);
+  assert.match(body, /\.well-known\/answerhatch-challenge\.txt/);
+  assert.match(body, /<meta name="answerhatch-verify"/);
   assert.ok(body.includes(VERIFY_VALUE));
   assert.match(body, /Do not register the domain a second time/);
 });
@@ -365,7 +385,7 @@ test("the server registers all tools and serves a call over MCP", async () => {
   });
   transcript.push(called.content[0].text);
   assert.match(called.content[0].text, /Tenant t-77/);
-  assert.match(called.content[0].text, /publish the TXT record/);
+  assert.match(called.content[0].text, /publish one of the proofs/);
   await client.close();
   await server.close();
 });

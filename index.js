@@ -75,12 +75,43 @@ function fault(data, status, fallback) {
   return new ToolError(data.error || fallback + " (HTTP " + status + ")");
 }
 
-function recordBlock(record, type, value) {
-  return [
-    "  name:  " + record,
-    "  type:  " + (type || "TXT"),
-    "  value: " + value,
-  ].join("\n");
+// Format the proof options the API returned. The API sends a `methods`
+// list (DNS record, well-known file, homepage meta tag); older responses
+// carried only the DNS fields, so fall back to those if the list is absent.
+function methodsBlock(data) {
+  const methods = Array.isArray(data.methods) ? data.methods : null;
+  if (!methods) {
+    return [
+      "  DNS TXT record:",
+      "    name:  " + data.record,
+      "    type:  " + (data.type || "TXT"),
+      "    value: " + data.value,
+    ].join("\n");
+  }
+  const lines = [];
+  for (const m of methods) {
+    if (m.method === "dns") {
+      lines.push(
+        "  Option A - DNS TXT record (no deploy; can take a few minutes to appear):",
+        "    name:  " + m.record,
+        "    type:  " + (m.type || "TXT"),
+        "    value: " + m.value
+      );
+    } else if (m.method === "file") {
+      lines.push(
+        "  Option B - a file on the site (an agent with write access can add this):",
+        "    url:      " + m.url,
+        "    contents: " + m.content
+      );
+    } else if (m.method === "meta") {
+      lines.push(
+        "  Option C - a tag in the homepage <head> (an agent with write access can add this):",
+        "    url: " + m.url,
+        "    tag: " + m.tag
+      );
+    }
+  }
+  return lines.join("\n");
 }
 
 // ----- tool bodies -----
@@ -125,12 +156,12 @@ async function createTenant({ domain, pages }) {
   return [
     "Tenant " + data.tenant_id + " registered for " + domain + ".",
     "",
-    "The crawl has not started. Prove domain control first: publish this DNS " +
-      "record at whoever hosts DNS for " + domain + ".",
-    recordBlock(verify.record, verify.type, verify.value),
+    "The crawl has not started. Prove you control " + domain + " by ANY ONE " +
+      "of these, whichever is easiest. If you can edit the site, the file or " +
+      "the meta tag is usually fastest; the DNS record needs no deploy.",
     "",
-    "Leave TTL at the provider default. The record is usually visible within " +
-      "a few minutes.",
+    methodsBlock(verify),
+    "",
     "Then call answerhatch_start_crawl with tenant_id \"" + data.tenant_id + "\".",
   ].join("\n");
 }
@@ -145,12 +176,14 @@ async function startCrawl({ tenant_id }) {
     return [
       "Not started: " + (data.error || "domain not verified") + ".",
       "",
-      "Publish this record, then retry answerhatch_start_crawl:",
-      recordBlock(data.record, data.type, data.value),
+      "Publish any ONE of these proofs, then retry answerhatch_start_crawl:",
       "",
-      "If it is already published, DNS has not propagated yet. Wait a minute " +
-        "and call answerhatch_start_crawl again. Do not register the domain " +
-        "a second time.",
+      methodsBlock(data),
+      "",
+      "If you already published one, it may not be visible yet: DNS can take " +
+        "a few minutes, and a file or meta tag has to be deployed and reachable. " +
+        "Wait a moment and call answerhatch_start_crawl again. Do not register " +
+        "the domain a second time.",
     ].join("\n");
   }
   if (status !== 202) throw fault(data, status, "could not start the crawl");
@@ -179,8 +212,8 @@ async function tenantStatus({ tenant_id }) {
     if (data.instructions) lines.push(data.instructions);
   } else if (!data.verified && (data.phase || "idle") === "idle") {
     lines.push(
-      "Next: publish the TXT record from answerhatch_create_tenant, then call " +
-        "answerhatch_start_crawl."
+      "Next: publish one of the proofs from answerhatch_create_tenant (DNS " +
+        "record, a file, or a homepage meta tag), then call answerhatch_start_crawl."
     );
   } else if (data.phase === "failed") {
     lines.push("The crawl failed. Call answerhatch_start_crawl again to retry.");
@@ -248,11 +281,14 @@ export const TOOLS = [
     name: "answerhatch_create_tenant",
     title: "Register a domain",
     description:
-      "Register one domain and return its tenant id plus the DNS TXT record " +
-      "that proves the customer controls it. The crawl does not start here. " +
-      "Give the record to the user verbatim, wait for them to publish it, " +
-      "then call answerhatch_start_crawl. Call this once per site; if a crawl " +
-      "will not start, retry the crawl rather than registering again.",
+      "Register one domain and return its tenant id plus three ways to prove " +
+      "the customer controls it: a DNS TXT record, a file at " +
+      "/.well-known/answerhatch-challenge.txt, or a <meta> tag on the homepage. " +
+      "Any one is enough. If you can edit the site, publishing the file or the " +
+      "meta tag yourself is usually fastest. The crawl does not start here: " +
+      "publish one proof, then call answerhatch_start_crawl. Call this once per " +
+      "site; if a crawl will not start, retry the crawl rather than registering " +
+      "again.",
     inputSchema: {
       domain: z
         .string()
@@ -271,11 +307,12 @@ export const TOOLS = [
     name: "answerhatch_start_crawl",
     title: "Start the crawl",
     description:
-      "Start the crawl for a registered tenant. Call it only after the TXT " +
-      "record from answerhatch_create_tenant is published. If the record is " +
-      "not visible yet the tool returns the record again with instructions to " +
-      "publish and retry: wait about a minute and call this tool again. The " +
-      "crawl is asynchronous, so poll answerhatch_status afterwards.",
+      "Start the crawl for a registered tenant. Call it only after one of the " +
+      "proofs from answerhatch_create_tenant (DNS record, file, or meta tag) is " +
+      "published. If no proof is visible yet the tool returns all three options " +
+      "again with instructions to publish one and retry: wait about a minute and " +
+      "call this tool again. The crawl is asynchronous, so poll answerhatch_status " +
+      "afterwards.",
     inputSchema: TENANT_ARG,
     impl: startCrawl,
   },
@@ -330,7 +367,7 @@ export async function callTool(name, args = {}) {
 
 export async function createServer() {
   const { McpServer } = await import("@modelcontextprotocol/sdk/server/mcp.js");
-  const server = new McpServer({ name: "answerhatch", version: "0.1.0" });
+  const server = new McpServer({ name: "answerhatch", version: "0.3.0" });
   for (const tool of TOOLS) {
     server.registerTool(
       tool.name,
