@@ -1,0 +1,18 @@
+{
+  "source": "answerhatch-core src/answerhatch/portal.py (_api_v1 route table, _api_signup, _api_create_tenant, _api_tenant_subscribe) and selfserve.py (PLAN_PRICES_USD, QUOTED_PLANS, BILLING_INTERVALS)",
+  "source_commit": "1830b6f",
+  "routes": {
+    "POST /api/v1/signup": { "body": ["email", "password", "invite_code"] },
+    "POST /api/v1/login": { "body": ["email", "password"] },
+    "POST /api/v1/tenants": { "body": ["domain", "pages"] },
+    "GET /api/v1/tenants/{id}": { "body": [] },
+    "POST /api/v1/tenants/{id}/crawl": { "body": [] },
+    "POST /api/v1/tenants/{id}/verify": { "body": [] },
+    "POST /api/v1/tenants/{id}/settings": { "body": ["help_url", "escalation_email"] },
+    "POST /api/v1/tenants/{id}/subscribe": { "body": ["plan", "interval"] },
+    "POST /api/v1/tenants/{id}/scope/accept": { "body": [] }
+  },
+  "paid_plans": ["starter", "standard"],
+  "quoted_plans": ["scale", "government"],
+  "billing_intervals": ["month", "year"]
+}
