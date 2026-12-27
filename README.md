@@ -48,7 +48,7 @@ npm install
 claude mcp add answerhatch -- node /absolute/path/to/answerhatch-mcp/index.js
 ```
 
-You need an AnswerHatch account. The agent can create one for you with `answerhatch_signup`, or sign up yourself at https://answerhatch.com (self-serve, a free trial) and use `answerhatch_login`. For non-interactive use, set `ANSWERHATCH_TOKEN` in the server's environment and skip both.
+You need an AnswerHatch account. The agent can create one for you with `answerhatch_signup`, or sign up yourself at https://answerhatch.com (self-serve, with a free trial) and use `answerhatch_login`. For non-interactive use, set `ANSWERHATCH_TOKEN` in the server's environment and skip both.
 
 ## Use it
 
@@ -66,9 +66,9 @@ Agent:  (answerhatch_start_crawl, then polls answerhatch_status)
         Verified by file. Live. Paste this into your site:
           <script async src="https://cdn.answerhatch.com/api/widget.js"
             data-agency="..." data-key="..." data-env="prod"></script>
-You:    start a professional subscription
+You:    start a standard subscription
 Agent:  (answerhatch_subscribe)
-        Open this link to enter your card and start the 14-day trial:
+        Open this link to enter your card:
           https://checkout.stripe.com/...
 ```
 
@@ -78,12 +78,23 @@ The tools enforce the order the API requires (register, prove control, then craw
 
 | Tool | What it does |
 |---|---|
-| `answerhatch_signup` | Create a new account and sign in, so onboarding runs without leaving the agent. Use `answerhatch_login` instead if you already have one. |
+| `answerhatch_signup` | Create a new account and sign in, so onboarding runs without leaving the agent. Takes an optional `invite_code` while signup is invite-only. Use `answerhatch_login` instead if you already have an account. |
 | `answerhatch_login` | Sign in with email and password; holds the bearer token for the session. Skip it if `ANSWERHATCH_TOKEN` is set. |
 | `answerhatch_create_tenant` | Register one domain and return three ways to prove control: a DNS TXT record, a well-known file, or a homepage meta tag. Any one is enough. The crawl does not start here. |
+| `answerhatch_verify` | Check now whether a published proof is visible and say which method passed. Never starts a crawl, so it is safe to repeat while DNS propagates. |
 | `answerhatch_start_crawl` | Start the crawl once one proof is published. If none is visible yet, returns all three options again to retry. |
-| `answerhatch_status` | Report lifecycle stage, pages crawled, and verification. When the site is live it returns the embed snippet. |
-| `answerhatch_subscribe` | Start a paid subscription and return a Stripe checkout link. The card is entered on Stripe's page, never in the agent. 14-day free trial. |
+| `answerhatch_status` | Report lifecycle stage, pages crawled, verification, plan, usage and the readiness gate. When the site is live it returns the embed snippet. |
+| `answerhatch_accept_scope` | Accept the topic vocabulary drafted from the crawled site. Run it after you have reviewed the scope. |
+| `answerhatch_subscribe` | Start a paid subscription and return a Stripe checkout link. Plans: `starter` and `standard`, monthly or yearly. The card is entered on Stripe's page, never in the agent. |
+
+## Development
+
+```
+npm ci
+npm test
+```
+
+Tests stub `fetch`, so nothing touches the live API. `test/api-contract.json` is a digest of the routes, fields and plan names the AnswerHatch API serves, with the core commit it was read from. `test/contract.test.js` fails if a tool calls a route or sends a field that is not in the digest, so API drift shows up in CI. When the API changes, update the digest and the tool in the same pull request.
 
 ## Security
 

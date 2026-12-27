@@ -20,7 +20,8 @@
   "files": [
     "index.js",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "server.json"
   ],
   "engines": {
     "node": ">=20"
@@ -44,5 +45,6 @@
     "rag",
     "onboarding",
     "widget"
-  ]
+  ],
+  "mcpName": "io.github.answerhatch/answerhatch-mcp"
 }

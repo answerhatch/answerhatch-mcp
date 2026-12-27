@@ -7,8 +7,13 @@
 // tool descriptions, because the agent reading them is the one that has to
 // follow them.
 
+import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
+
+const PKG_VERSION = JSON.parse(
+  readFileSync(new URL("./package.json", import.meta.url), "utf8")
+).version;
 
 const DEFAULT_API = "https://api.answerhatch.com";
 const NO_AUTH =
@@ -130,9 +135,11 @@ async function login({ email, password }) {
   );
 }
 
-async function signup({ email, password }) {
+async function signup({ email, password, invite_code }) {
+  const body = { email, password };
+  if (invite_code) body.invite_code = invite_code;
   const { status, data } = await call("POST", "/api/v1/signup", {
-    body: { email, password },
+    body,
     auth: false,
   });
   if (status !== 200 || !data.ok) throw fault(data, status, "signup failed");
@@ -153,6 +160,15 @@ async function createTenant({ domain, pages }) {
     throw fault(data, status, "could not register that domain");
   }
   const verify = data.verify || {};
+  if (data.verified) {
+    // A trusted account is vouched for at registration; no proof is wanted.
+    return [
+      "Tenant " + data.tenant_id + " registered for " + domain + " and already verified.",
+      "",
+      "No proof of control is needed for this account. Call answerhatch_start_crawl " +
+        "with tenant_id \"" + data.tenant_id + "\".",
+    ].join("\n");
+  }
   return [
     "Tenant " + data.tenant_id + " registered for " + domain + ".",
     "",
@@ -175,11 +191,13 @@ async function startCrawl({ tenant_id }) {
     // treating the step as broken.
     return [
       "Not started: " + (data.error || "domain not verified") + ".",
+      ...(data.message ? [data.message] : []),
       "",
       "Publish any ONE of these proofs, then retry answerhatch_start_crawl:",
       "",
       methodsBlock(data),
       "",
+      ...(data.hint ? [data.hint, ""] : []),
       "If you already published one, it may not be visible yet: DNS can take " +
         "a few minutes, and a file or meta tag has to be deployed and reachable. " +
         "Wait a moment and call answerhatch_start_crawl again. Do not register " +
@@ -194,6 +212,36 @@ async function startCrawl({ tenant_id }) {
   );
 }
 
+async function verifyDomain({ tenant_id }) {
+  const path = "/api/v1/tenants/" + encodeURIComponent(tenant_id) + "/verify";
+  const { status, data } = await call("POST", path);
+  if (status !== 200) throw fault(data, status, "could not check verification");
+  const lines = [
+    data.verified
+      ? "Verified" + (data.method ? " by " + data.method : "") + "."
+      : "Not verified yet.",
+  ];
+  if (data.message) lines.push(data.message);
+  if (data.hint) lines.push(data.hint);
+  lines.push(
+    data.verified
+      ? "Next: call answerhatch_start_crawl."
+      : "Publish one proof (DNS record, file, or homepage meta tag) and call " +
+        "answerhatch_verify again. This check never starts a crawl."
+  );
+  return lines.join("\n");
+}
+
+async function acceptScope({ tenant_id }) {
+  const path = "/api/v1/tenants/" + encodeURIComponent(tenant_id) + "/scope/accept";
+  const { status, data } = await call("POST", path);
+  if (status !== 200) throw fault(data, status, "could not accept the scope");
+  return (
+    "Scope accepted for tenant " + tenant_id + ": " + (data.outcome || "saved") +
+    (data.detail ? " (" + data.detail + ")" : "") + "."
+  );
+}
+
 async function tenantStatus({ tenant_id }) {
   const path = "/api/v1/tenants/" + encodeURIComponent(tenant_id);
   const { status, data } = await call("GET", path);
@@ -205,6 +253,19 @@ async function tenantStatus({ tenant_id }) {
     "  pages crawled: " + (data.pages_crawled ?? 0),
     "  verified:      " + (data.verified ? "yes" : "no"),
   ];
+  if (data.plan) lines.push("  plan:          " + data.plan);
+  if (data.included_calls) {
+    lines.push(
+      "  answers:       " + (data.calls_this_month ?? 0) + " of " + data.included_calls +
+        " this month" + (data.usage_warning ? " (80 percent or more used)" : "")
+    );
+  }
+  if (data.readiness && data.readiness.verdict && data.readiness.verdict !== "not_assessed") {
+    lines.push("  readiness:     " + data.readiness.verdict);
+  }
+  if (data.blocked) {
+    lines.push("  blocked:       the readiness gate is holding this site back from going live");
+  }
   if (data.detail) lines.push("  detail:        " + data.detail);
   lines.push("");
   if (data.snippet) {
@@ -225,19 +286,23 @@ async function tenantStatus({ tenant_id }) {
   return lines.join("\n");
 }
 
-async function subscribe({ tenant_id, plan }) {
+async function subscribe({ tenant_id, plan, interval }) {
   const path = "/api/v1/tenants/" + encodeURIComponent(tenant_id) + "/subscribe";
-  const { status, data } = await call("POST", path, { body: { plan } });
+  const { status, data } = await call("POST", path, {
+    body: { plan, interval: interval || "month" },
+  });
   if (status !== 200 || !data.checkout_url) {
     throw fault(data, status, "could not start checkout");
   }
   return [
-    "Checkout ready: " + plan + " plan, tenant " + tenant_id + ".",
+    "Checkout ready: " + plan + " plan (billed by the " + (interval || "month") +
+      "), tenant " + tenant_id + ".",
     "",
-    "Open this link in a browser to enter the card and start the 14-day free trial:",
+    "Open this link in a browser to enter the card:",
     data.checkout_url,
     "",
-    "The card is entered on Stripe's secure page, never here. The first charge is at trial end.",
+    "The card is entered on Stripe's secure page, never here. If a free trial " +
+      "applies, Stripe shows its length and the first charge date at checkout.",
   ].join("\n");
 }
 
@@ -258,7 +323,13 @@ export const TOOLS = [
       "answerhatch_login instead. Never print the password back to the user.",
     inputSchema: {
       email: z.string().describe("account email address"),
-      password: z.string().describe("a strong password for the new account"),
+      password: z
+        .string()
+        .describe("a strong password for the new account, at least 10 characters"),
+      invite_code: z
+        .string()
+        .optional()
+        .describe("invite code, only needed while signup is invite-only"),
     },
     impl: signup,
   },
@@ -334,16 +405,42 @@ export const TOOLS = [
     description:
       "Start a paid subscription for a live tenant and return a Stripe checkout " +
       "link for the user to open. Card details are entered on Stripe's hosted " +
-      "page, never here. A 14-day free trial applies and the first charge is at " +
-      "trial end. Call once the tenant is live (answerhatch_status shows the " +
-      "embed snippet). Plans: personal, starter, professional, scale.",
+      "page, never here. Call once the tenant is live (answerhatch_status shows " +
+      "the embed snippet). Self-serve plans: starter and standard, billed by " +
+      "the month or the year. Larger estates are quoted, not self-serve. If the " +
+      "API answers that pricing is on request, tell the user the team will be " +
+      "in touch rather than retrying.",
     inputSchema: {
       tenant_id: z.string().describe("tenant id from answerhatch_create_tenant"),
-      plan: z
-        .enum(["personal", "starter", "professional", "scale"])
-        .describe("the plan to subscribe to"),
+      plan: z.enum(["starter", "standard"]).describe("the plan to subscribe to"),
+      interval: z
+        .enum(["month", "year"])
+        .optional()
+        .describe("billing interval, default month"),
     },
     impl: subscribe,
+  },
+  {
+    name: "answerhatch_verify",
+    title: "Check domain verification",
+    description:
+      "Check now whether a published proof (DNS record, file, or homepage meta " +
+      "tag) is visible, and report which method passed or why none did. Never " +
+      "starts a crawl, so it is safe to call repeatedly while a DNS record " +
+      "propagates. Once it reports verified, call answerhatch_start_crawl.",
+    inputSchema: TENANT_ARG,
+    impl: verifyDomain,
+  },
+  {
+    name: "answerhatch_accept_scope",
+    title: "Accept the drafted scope",
+    description:
+      "Accept the topic vocabulary AnswerHatch drafted from the crawled site, so " +
+      "the widget knows which questions are in scope. Call it only after the " +
+      "user has had the chance to review the scope in the console, because it " +
+      "changes what the widget will answer.",
+    inputSchema: TENANT_ARG,
+    impl: acceptScope,
   },
 ];
 
@@ -367,7 +464,7 @@ export async function callTool(name, args = {}) {
 
 export async function createServer() {
   const { McpServer } = await import("@modelcontextprotocol/sdk/server/mcp.js");
-  const server = new McpServer({ name: "answerhatch", version: "0.3.0" });
+  const server = new McpServer({ name: "answerhatch", version: PKG_VERSION });
   for (const tool of TOOLS) {
     server.registerTool(
       tool.name,

@@ -1,0 +1,34 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: [20, 22]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - name: server.json and package.json agree
+        run: |
+          node -e '
+            const p = require("./package.json"), s = require("./server.json");
+            const bad = [];
+            if (s.version !== p.version) bad.push("server.json version " + s.version + " != " + p.version);
+            if (s.packages[0].version !== p.version) bad.push("server.json package version differs");
+            if (s.packages[0].identifier !== p.name) bad.push("server.json identifier differs");
+            if (s.name !== p.mcpName) bad.push("server.json name != package.json mcpName");
+            if (bad.length) { console.error(bad.join("\n")); process.exit(1); }
+          '
+      - name: package contents
+        run: npm pack --dry-run

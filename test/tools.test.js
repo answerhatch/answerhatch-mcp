@@ -146,9 +146,9 @@ test("subscribe returns the Stripe checkout link", async () => {
   const body = text(result);
   assert.equal(result.isError, undefined);
   assert.ok(body.includes("https://checkout.stripe.com/c/pay/cs_test_9"));
-  assert.match(body, /14-day free trial/);
+  assert.doesNotMatch(body, /14-day/);
   assert.match(body, /Stripe's secure page/);
-  assert.deepEqual(calls[0].body, { plan: "starter" });
+  assert.deepEqual(calls[0].body, { plan: "starter", interval: "month" });
   assert.equal(calls[0].headers.authorization, "Bearer " + ENV_TOKEN);
 });
 
@@ -160,6 +160,110 @@ test("subscribe surfaces an already-subscribed conflict", async () => {
   const result = await run("answerhatch_subscribe", { tenant_id: "t-1", plan: "starter" });
   assert.equal(result.isError, true);
   assert.equal(text(result), "you already have a subscription; contact us to change plans");
+});
+
+test("subscribe sends the yearly interval and refuses plans the API no longer sells", async () => {
+  process.env.ANSWERHATCH_TOKEN = ENV_TOKEN;
+  const calls = stubFetch({
+    "POST /api/v1/tenants/t-1/subscribe": { status: 200, body: { checkout_url: "https://checkout.stripe.com/c/pay/cs_test_9" } },
+  });
+  await run("answerhatch_subscribe", { tenant_id: "t-1", plan: "standard", interval: "year" });
+  assert.deepEqual(calls[0].body, { plan: "standard", interval: "year" });
+  const tool = TOOLS.find((t) => t.name === "answerhatch_subscribe");
+  assert.equal(tool.inputSchema.plan.safeParse("professional").success, false);
+  assert.equal(tool.inputSchema.plan.safeParse("personal").success, false);
+});
+
+test("subscribe passes the pricing-on-request answer through", async () => {
+  process.env.ANSWERHATCH_TOKEN = ENV_TOKEN;
+  stubFetch({
+    "POST /api/v1/tenants/t-1/subscribe": { status: 400, body: { error: "pricing is on request; we will be in touch" } },
+  });
+  const result = await run("answerhatch_subscribe", { tenant_id: "t-1", plan: "starter" });
+  assert.equal(result.isError, true);
+  assert.equal(text(result), "pricing is on request; we will be in touch");
+});
+
+test("signup sends the invite code only when given", async () => {
+  const calls = stubFetch({
+    "POST /api/v1/signup": { status: 200, body: { ok: true } },
+    "POST /api/v1/login": { status: 200, body: { token: SESSION_TOKEN } },
+  });
+  await run("answerhatch_signup", { email: "a@example.com", password: "correct horse battery", invite_code: "beta-1" });
+  assert.deepEqual(calls[0].body, { email: "a@example.com", password: "correct horse battery", invite_code: "beta-1" });
+  resetSession();
+  const calls2 = stubFetch({
+    "POST /api/v1/signup": { status: 200, body: { ok: true } },
+    "POST /api/v1/login": { status: 200, body: { token: SESSION_TOKEN } },
+  });
+  await run("answerhatch_signup", { email: "a@example.com", password: "correct horse battery" });
+  assert.equal("invite_code" in calls2[0].body, false);
+});
+
+test("create_tenant for a vouched account says no proof is needed", async () => {
+  process.env.ANSWERHATCH_TOKEN = ENV_TOKEN;
+  stubFetch({
+    "POST /api/v1/tenants": {
+      status: 200,
+      body: { tenant_id: "t-7", verified: true, verify: { methods: [{ method: "dns", record: "_answerhatch.x.com", type: "TXT", value: VERIFY_VALUE }] }, next: "POST /api/v1/tenants/t-7/crawl" },
+    },
+  });
+  const result = await run("answerhatch_create_tenant", { domain: "x.com" });
+  assert.match(text(result), /already verified/);
+  assert.match(text(result), /answerhatch_start_crawl/);
+  assert.doesNotMatch(text(result), /Option A/);
+});
+
+test("start_crawl 409 carries the API's message and hint", async () => {
+  process.env.ANSWERHATCH_TOKEN = ENV_TOKEN;
+  stubFetch({
+    "POST /api/v1/tenants/t-1/crawl": {
+      status: 409,
+      body: { error: "domain not verified", message: "Verification record not found yet.", hint: "Enter the TXT host as _answerhatch.", record: "_answerhatch.x.com", type: "TXT", value: VERIFY_VALUE, methods: [] },
+    },
+  });
+  const result = await run("answerhatch_start_crawl", { tenant_id: "t-1" });
+  assert.equal(result.isError, undefined);
+  assert.match(text(result), /Verification record not found yet\./);
+  assert.match(text(result), /Enter the TXT host as _answerhatch\./);
+});
+
+test("verify reports the method that passed and never claims a crawl started", async () => {
+  process.env.ANSWERHATCH_TOKEN = ENV_TOKEN;
+  stubFetch({
+    "POST /api/v1/tenants/t-1/verify": { status: 200, body: { verified: true, method: "file", checks: {}, message: "Domain verified by the challenge file.", hint: "" } },
+  });
+  const ok = await run("answerhatch_verify", { tenant_id: "t-1" });
+  assert.match(text(ok), /Verified by file/);
+  assert.match(text(ok), /answerhatch_start_crawl/);
+  stubFetch({
+    "POST /api/v1/tenants/t-1/verify": { status: 200, body: { verified: false, method: null, checks: {}, message: "Verification record not found yet.", hint: "Use _answerhatch as the host." } },
+  });
+  const no = await run("answerhatch_verify", { tenant_id: "t-1" });
+  assert.match(text(no), /Not verified yet/);
+  assert.match(text(no), /never starts a crawl|never starts/);
+});
+
+test("accept_scope posts to the scope route", async () => {
+  process.env.ANSWERHATCH_TOKEN = ENV_TOKEN;
+  const calls = stubFetch({
+    "POST /api/v1/tenants/t-1/scope/accept": { status: 200, body: { job: "accept_scope", outcome: "saved", detail: "12 terms" } },
+  });
+  const result = await run("answerhatch_accept_scope", { tenant_id: "t-1" });
+  assert.equal(calls.length, 1);
+  assert.match(text(result), /saved \(12 terms\)/);
+});
+
+test("status shows plan usage and the readiness gate", async () => {
+  process.env.ANSWERHATCH_TOKEN = ENV_TOKEN;
+  stubFetch({
+    "GET /api/v1/tenants/t-1": { status: 200, body: { stage: "crawled", phase: "done", pages_crawled: 40, verified: true, plan: "trial", calls_this_month: 90, included_calls: 100, usage_warning: true, readiness: { verdict: "fail", detail: "", remedy: "" }, blocked: { gate: "readiness" }, detail: "" } },
+  });
+  const body = text(await run("answerhatch_status", { tenant_id: "t-1" }));
+  assert.match(body, /plan:\s+trial/);
+  assert.match(body, /90 of 100 this month/);
+  assert.match(body, /readiness:\s+fail/);
+  assert.match(body, /readiness gate/);
 });
 
 test("create_tenant returns the tenant id and all three proof options", async () => {

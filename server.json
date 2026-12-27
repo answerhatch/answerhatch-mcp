@@ -1,0 +1,35 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-10-17/server.schema.json",
+  "name": "io.github.answerhatch/answerhatch-mcp",
+  "title": "AnswerHatch",
+  "description": "Onboard a domain to a cite-or-refuse answer widget from your agent: sign up, register, prove control, crawl, embed.",
+  "version": "0.3.0",
+  "websiteUrl": "https://answerhatch.com",
+  "repository": {
+    "url": "https://github.com/answerhatch/answerhatch-mcp",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "answerhatch-mcp",
+      "version": "0.3.0",
+      "runtimeHint": "npx",
+      "transport": { "type": "stdio" },
+      "environmentVariables": [
+        {
+          "name": "ANSWERHATCH_TOKEN",
+          "description": "Optional bearer token for non-interactive use. Leave unset to sign in with answerhatch_login or answerhatch_signup.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "ANSWERHATCH_API",
+          "description": "Optional API base URL. Defaults to https://api.answerhatch.com.",
+          "isRequired": false,
+          "isSecret": false
+        }
+      ]
+    }
+  ]
+}
