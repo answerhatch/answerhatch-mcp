@@ -4,7 +4,7 @@
 
 import { test, beforeEach, after } from "node:test";
 import assert from "node:assert/strict";
-import { callTool, createServer, resetSession, TOOLS } from "../index.js";
+import { callTool, createServer, resetSession, TOOLS, ALL_TOOLS } from "../index.js";
 
 const API = "https://api.test.local";
 const SESSION_TOKEN = "sess_tok_must_not_appear_a1b2c3";
@@ -477,7 +477,11 @@ test("the server registers all tools and serves a call over MCP", async () => {
   const listed = await client.listTools();
   assert.deepEqual(
     listed.tools.map((t) => t.name).sort(),
-    TOOLS.map((t) => t.name).sort()
+    ALL_TOOLS.map((t) => t.name).sort()
+  );
+  assert.ok(
+    listed.tools.length > TOOLS.length,
+    "the e-commerce lane must be served alongside the onboarding tools"
   );
   for (const tool of listed.tools) {
     assert.ok(tool.description.length > 40, tool.name + " needs a description for the agent");

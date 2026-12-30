@@ -1,15 +1,22 @@
 #!/usr/bin/env node
 // answerhatch-mcp: the AnswerHatch self-serve onboarding API as MCP tools, so
 // an agent can take a customer from sign-in to a live answer box without a
-// console and without an operator. Every tool is a thin client of
+// console and without an operator. Every tool in TOOLS is a thin client of
 // https://api.answerhatch.com/api/v1; the ordering rules the API enforces
 // (register a domain, publish the TXT record, then crawl) are stated in the
 // tool descriptions, because the agent reading them is the one that has to
 // follow them.
+//
+// The e-commerce lane (ECOMMERCE_TOOLS, in ecommerce-tools.js and
+// store-backends.js) answers dynamic commerce facts live from the tenant's own
+// store: price, variants, stock, policies, shipping bands. It is read-only, it
+// carries its own provenance block, and it refuses rather than guesses, so the
+// cite-or-refuse contract holds for the facts a static crawl goes stale on.
 
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
+import { ECOMMERCE_TOOLS } from "./ecommerce-tools.js";
 
 const PKG_VERSION = JSON.parse(
   readFileSync(new URL("./package.json", import.meta.url), "utf8")
@@ -39,11 +46,19 @@ function bearer() {
   return sessionToken || process.env.ANSWERHATCH_TOKEN || "";
 }
 
-// Last line of defence on output: a token must not reach the transcript even
-// if a future edit puts an API response body somewhere it does not belong.
+// Last line of defence on output: a secret must not reach the transcript even
+// if a future edit puts a response body somewhere it does not belong. The
+// Shopify Storefront token is in the list because the e-commerce lane carries
+// credentials for a second system, and a GraphQL error body echoing a header
+// is exactly the kind of thing that happens eventually.
+function secrets() {
+  return [bearer(), process.env.SHOPIFY_STOREFRONT_TOKEN, process.env.ANSWERHATCH_TOKEN].filter(Boolean);
+}
+
 function scrub(text) {
-  const secret = bearer();
-  return secret ? text.split(secret).join("[redacted]") : text;
+  let out = text;
+  for (const secret of secrets()) out = out.split(secret).join("[redacted]");
+  return out;
 }
 
 async function call(method, path, { body, auth = true } = {}) {
@@ -444,6 +459,12 @@ export const TOOLS = [
   },
 ];
 
+// The full tool set this server serves. TOOLS stays the AnswerHatch API
+// surface (test/contract.test.js holds it to the API contract); the commerce
+// tools talk to a tenant's own store, not to api.answerhatch.com, so they are
+// listed separately and checked by their own tests.
+export const ALL_TOOLS = [...TOOLS, ...ECOMMERCE_TOOLS];
+
 function content(text, isError) {
   const out = { content: [{ type: "text", text: scrub(text) }] };
   if (isError) out.isError = true;
@@ -453,7 +474,7 @@ function content(text, isError) {
 /** Run a tool by name and return MCP content. The server and the tests both
  * go through here, so error shaping is tested rather than assumed. */
 export async function callTool(name, args = {}) {
-  const tool = TOOLS.find((t) => t.name === name);
+  const tool = ALL_TOOLS.find((t) => t.name === name);
   if (!tool) return content("unknown tool: " + name, true);
   try {
     return content(await tool.impl(args), false);
@@ -465,13 +486,14 @@ export async function callTool(name, args = {}) {
 export async function createServer() {
   const { McpServer } = await import("@modelcontextprotocol/sdk/server/mcp.js");
   const server = new McpServer({ name: "answerhatch", version: PKG_VERSION });
-  for (const tool of TOOLS) {
+  for (const tool of ALL_TOOLS) {
     server.registerTool(
       tool.name,
       {
         title: tool.title,
         description: tool.description,
         inputSchema: tool.inputSchema,
+        ...(tool.annotations ? { annotations: tool.annotations } : {}),
       },
       (args) => callTool(tool.name, args)
     );
