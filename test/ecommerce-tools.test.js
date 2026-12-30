@@ -232,7 +232,9 @@ test("a store that hangs is cut off by the deadline and answered as unavailable"
   const result = await run("get_product", { handle_or_id: "merino-tee" });
   assert.match(result.body, /^status: unavailable/);
   assert.match(result.body, /will check again/);
-  assert.ok(Date.now() - started < 3000);
+  assert.match(result.body, /own deadline fired/, "the abort path must be the one that ended the call");
+  assert.doesNotMatch(result.body, /BACKSTOP/);
+  assert.ok(Date.now() - started < 1500);
   delete process.env.ECOMMERCE_HTTP_TIMEOUT_MS;
 });
 

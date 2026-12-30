@@ -75,16 +75,31 @@ export function stubShopify(routes) {
   });
 }
 
-/** A fetch stub that never resolves until the call's own deadline fires, so a
- * test can prove the timeout is real rather than asserting a constant. */
-export function stubHangingNetwork() {
+/** A fetch stub that never answers on its own, so a test proves the outbound
+ * deadline is real rather than asserting a constant.
+ *
+ * The abort listener is the path under test. The backstop timer exists because
+ * `AbortSignal.timeout` uses an unref'd timer: with nothing else ref'd the
+ * event loop empties before it fires, and Node 20 and 22 kill the test file
+ * with "Promise resolution is still pending". The backstop keeps the loop alive
+ * long enough for the real deadline to win, and names itself so a test can tell
+ * the two apart rather than passing on the wrong path.
+ */
+export function stubHangingNetwork({ backstopMs = 2000 } = {}) {
   const calls = [];
   global.fetch = (url, init = {}) => {
     calls.push({ url: String(url), signal: init.signal });
     return new Promise((resolve, reject) => {
-      const signal = init.signal;
-      if (!signal) reject(new TypeError("no timeout signal on the outbound call"));
-      else signal.addEventListener("abort", () => reject(new DOMException("The operation was aborted.", "TimeoutError")));
+      let timer = null;
+      const settle = (err) => {
+        if (timer) clearTimeout(timer);
+        init.signal?.removeEventListener("abort", onAbort);
+        reject(err);
+      };
+      const onAbort = () => settle(new Error("the call's own deadline fired"));
+      timer = setTimeout(() => settle(new Error("HARNESS BACKSTOP: the deadline never fired")), backstopMs);
+      if (!init.signal) settle(new TypeError("no timeout signal on the outbound call"));
+      else init.signal.addEventListener("abort", onAbort, { once: true });
     });
   };
   return calls;

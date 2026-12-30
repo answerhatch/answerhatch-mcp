@@ -269,8 +269,10 @@ test("every Shopify call carries a deadline", async () => {
   const result = await shopify().searchProducts({ query: "tee" });
   assert.equal(result.status, "unavailable");
   assert.match(result.message, /could not reach the Shopify shop/);
+  assert.match(result.message, /own deadline fired/, "the abort path must be the one that ended the call");
+  assert.doesNotMatch(result.message, /BACKSTOP/, "the harness backstop beat the real deadline, so nothing was proved");
   assert.ok(calls[0].signal, "the outbound call was given an abort signal");
-  assert.ok(Date.now() - started < 3000, "the deadline fired instead of the call hanging");
+  assert.ok(Date.now() - started < 1500, "the deadline fired instead of the call hanging");
   delete process.env.ECOMMERCE_HTTP_TIMEOUT_MS;
 });
 
