@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-10-17/server.schema.json",
   "name": "io.github.answerhatch/answerhatch-mcp",
   "title": "AnswerHatch",
-  "description": "Onboard a domain to a cite-or-refuse answer widget from your agent: sign up, register, prove control, crawl, embed.",
+  "description": "Onboard a domain to a cite-or-refuse answer widget from your agent, and answer live store facts read-only: sign up, register, prove control, crawl, embed, then quote price, variants, stock, policies and shipping with citations.",
   "version": "0.3.0",
   "websiteUrl": "https://answerhatch.com",
   "repository": {
@@ -26,6 +26,48 @@
         {
           "name": "ANSWERHATCH_API",
           "description": "Optional API base URL. Defaults to https://api.answerhatch.com.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "STORE_BACKEND",
+          "description": "Which store to read for the commerce tools: shopify, json or mock. Optional; without it the credentials below decide. Leave unset to serve no store.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "SHOPIFY_STORE_DOMAIN",
+          "description": "Shopify shop hostname for the read-only commerce tools, such as shop.example.com.au.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "SHOPIFY_STOREFRONT_TOKEN",
+          "description": "Shopify Storefront channel token for the read-only commerce tools. A Storefront token cannot write to the shop. Never logged or returned in tool output.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "SHOPIFY_API_VERSION",
+          "description": "Shopify Storefront API version to query. Defaults to 2024-10.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "ECOMMERCE_CATALOGUE_URL",
+          "description": "HTTPS URL of a generic JSON catalogue feed for the read-only commerce tools. Refused unless it resolves to a public address.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "ECOMMERCE_CATALOGUE_FILE",
+          "description": "Path to a local JSON catalogue for a deterministic demo of the read-only commerce tools.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "ECOMMERCE_HTTP_TIMEOUT_MS",
+          "description": "Deadline for every outbound store call, in milliseconds. Defaults to 8000, clamped to 250 to 60000.",
           "isRequired": false,
           "isSecret": false
         }
