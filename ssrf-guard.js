@@ -27,11 +27,49 @@ function timeoutMs(env = process.env) {
   return Number.isFinite(raw) && raw >= 250 && raw <= 60000 ? raw : DEFAULT_TIMEOUT_MS;
 }
 
+/** A call this server made passed its own deadline. Separate from a refusal:
+ * "too slow" and "not allowed" are different answers, and only one of them
+ * means the operator should change a setting. */
+export class RequestTimeoutError extends Error {}
+
 /** Every outbound call carries a deadline: a store that hangs must not hang
  * the agent's turn with it. */
 export async function httpFetch(url, init = {}, { fetchImpl = globalThis.fetch, timeout } = {}) {
   if (typeof fetchImpl !== "function") throw new UnsafeUrlError("no fetch implementation available");
   return fetchImpl(url, { ...init, signal: AbortSignal.timeout(timeout ?? timeoutMs()) });
+}
+
+/**
+ * Fetch with a deadline whose timer is always cancelled afterwards.
+ *
+ * `AbortSignal.timeout(ms)` is the obvious one-liner, and its timer is unref'd,
+ * which is right for a process that may want to exit. It stays armed for its
+ * whole window after the call settles though, so on a stdio server that lives
+ * as long as the agent's session it is a dead timer per call, and in a test
+ * file it is the thing that makes Node 20 and 22 wait on a promise that already
+ * resolved. So own the timer, clear it in the finally, and unref it so a call
+ * that hangs cannot keep the process alive either.
+ */
+export async function fetchWithDeadline(url, init = {}, { fetchImpl = globalThis.fetch, timeout } = {}) {
+  if (typeof fetchImpl !== "function") throw new UnsafeUrlError("no fetch implementation available");
+  const ms = Number.isFinite(timeout) && timeout > 0 ? timeout : DEFAULT_TIMEOUT_MS;
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort(new RequestTimeoutError("the call's own deadline of " + ms + " ms fired"));
+  }, ms);
+  timer.unref?.();
+  try {
+    return await fetchImpl(url, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (controller.signal.aborted) {
+      const reason = controller.signal.reason;
+      if (reason instanceof RequestTimeoutError) throw reason;
+      throw new RequestTimeoutError("the call's own deadline of " + ms + " ms fired");
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // Everything a catalogue feed must never be pointed at: loopback, private and
@@ -108,26 +146,61 @@ export function isPublicAddress(ip) {
   return false;
 }
 
+/** Loopback and nothing else: 127.0.0.0/8 and ::1. This is the one range an
+ * operator may point the operator lane at while developing the endpoint on the
+ * same machine, and it is deliberately not the same thing as "private", which
+ * stays refused whatever the caller asks for. */
+export function isLoopbackAddress(ip) {
+  const s = String(ip).split("%")[0];
+  const family = isIP(s);
+  if (family === 4) return s.startsWith("127.");
+  if (family === 6) return s === "::1" || /^::ffff:127\./i.test(s);
+  return false;
+}
+
+/** The three spellings of this machine a local URL actually uses. Checked
+ * before DNS, so it can only ever relax the scheme, never the address test:
+ * a host that calls itself localhost and resolves elsewhere is still refused
+ * by the address check below. The isIP guard is what stops a registered domain
+ * such as 127.com from reading as loopback. */
+export function isLoopbackHostName(host) {
+  const h = String(host).toLowerCase().replace(/^\[|\]$/g, "");
+  if (isIP(h) === 4) return h.startsWith("127.");
+  return h === "localhost" || h === "::1";
+}
+
 /** Reject anything this server must not fetch: not https, credentials in the
- * URL, or a host that resolves to a private, link-local or reserved address. */
-export async function assertPublicHttpsUrl(rawUrl, { lookupImpl = dnsLookup, label = "feed URL" } = {}) {
+ * URL, or a host that resolves to a private, link-local or reserved address.
+ *
+ * `allowLoopback` is the developer switch for the operator lane and nothing
+ * else. It widens exactly two things: loopback may be plain http (a local dev
+ * server has no certificate), and loopback addresses are acceptable. Public
+ * addresses stay allowed as before and every other non-public range stays
+ * refused, so switching it on cannot open the metadata address or the
+ * private ranges. */
+export async function assertPublicHttpsUrl(rawUrl, { lookupImpl = dnsLookup, label = "feed URL", allowLoopback = false } = {}) {
   let url;
   try {
     url = new URL(rawUrl);
   } catch {
     throw new UnsafeUrlError(label + " is not a valid URL, so it was not fetched");
   }
-  if (url.protocol !== "https:") {
+  const host = url.hostname.replace(/^\[|\]$/g, "");
+  const localDev = allowLoopback && isLoopbackHostName(host);
+  if (url.protocol !== "https:" && !(localDev && url.protocol === "http:")) {
     throw new UnsafeUrlError(label + " must be https, so it was not fetched");
   }
   if (url.username || url.password) {
     throw new UnsafeUrlError(label + " must not carry credentials, so it was not fetched");
   }
-  const host = url.hostname.replace(/^\[|\]$/g, "");
   if (!host) throw new UnsafeUrlError(label + " has no host, so it was not fetched");
+  const acceptable = allowLoopback
+    ? (ip) => isPublicAddress(ip) || isLoopbackAddress(ip)
+    : isPublicAddress;
+  const notAcceptable = allowLoopback ? "not a public or loopback address" : "not a public address";
   if (isIP(host)) {
-    if (!isPublicAddress(host)) {
-      throw new UnsafeUrlError(label + " points at " + host + ", which is not a public address");
+    if (!acceptable(host)) {
+      throw new UnsafeUrlError(label + " points at " + host + ", which is " + notAcceptable);
     }
     return url;
   }
@@ -140,10 +213,22 @@ export async function assertPublicHttpsUrl(rawUrl, { lookupImpl = dnsLookup, lab
   const addresses = Array.isArray(records) ? records.map((r) => r.address) : [records?.address];
   const usable = addresses.filter(Boolean);
   if (!usable.length) throw new UnresolvableHostError("host " + host + " has no address records, so nothing was fetched");
-  const privateAddress = usable.find((a) => !isPublicAddress(a));
+  // Plain http is allowed for a host that calls itself localhost, and only if
+  // that name really resolves to this machine. A resolver or an /etc/hosts edit
+  // that answers with a public or private address gets refused rather than a
+  // bearer token in the clear.
+  if (localDev && url.protocol === "http:") {
+    const notLoopback = usable.find((ip) => !isLoopbackAddress(ip));
+    if (notLoopback) {
+      throw new UnsafeUrlError(
+        label + " is plain http and host " + host + " resolves to " + notLoopback + ", which is not loopback, so it was not fetched"
+      );
+    }
+  }
+  const privateAddress = usable.find((a) => !acceptable(a));
   if (privateAddress) {
     throw new UnsafeUrlError(
-      label + " host " + host + " resolves to " + privateAddress + ", which is not a public address"
+      label + " host " + host + " resolves to " + privateAddress + ", which is " + notAcceptable
     );
   }
   return url;

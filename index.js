@@ -12,11 +12,21 @@
 // store: price, variants, stock, policies, shipping bands. It is read-only, it
 // carries its own provenance block, and it refuses rather than guesses, so the
 // cite-or-refuse contract holds for the facts a static crawl goes stale on.
+//
+// The operator lane (operator-tools.js) is the exception to everything above,
+// and is deliberately switched on by a token rather than by this file: it
+// bridges to the Management Console for the whole estate, and its tools are
+// listed by the console at startup rather than written here, so what a token
+// may do is decided by the token. Without ANSWERHATCH_OPERATOR_TOKEN this
+// process serves exactly the two lanes above and makes no operator request at
+// all.
 
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { ECOMMERCE_TOOLS } from "./ecommerce-tools.js";
+import { scrubSecrets, secretValues } from "./redact.js";
+import { getOperatorBridge, requestOperatorLaneFromCli } from "./operator-tools.js";
 
 const PKG_VERSION = JSON.parse(
   readFileSync(new URL("./package.json", import.meta.url), "utf8")
@@ -48,17 +58,11 @@ function bearer() {
 
 // Last line of defence on output: a secret must not reach the transcript even
 // if a future edit puts a response body somewhere it does not belong. The
-// Shopify Storefront token is in the list because the e-commerce lane carries
-// credentials for a second system, and a GraphQL error body echoing a header
-// is exactly the kind of thing that happens eventually.
-function secrets() {
-  return [bearer(), process.env.SHOPIFY_STOREFRONT_TOKEN, process.env.ANSWERHATCH_TOKEN].filter(Boolean);
-}
-
+// list of which values count as secrets lives in redact.js, so the operator
+// token and the Shopify Storefront token are scrubbed here whether or not
+// those lanes are switched on, and a credential is added in one place.
 function scrub(text) {
-  let out = text;
-  for (const secret of secrets()) out = out.split(secret).join("[redacted]");
-  return out;
+  return scrubSecrets(text, secretValues(process.env, [bearer()]));
 }
 
 async function call(method, path, { body, auth = true } = {}) {
@@ -459,11 +463,34 @@ export const TOOLS = [
   },
 ];
 
-// The full tool set this server serves. TOOLS stays the AnswerHatch API
-// surface (test/contract.test.js holds it to the API contract); the commerce
-// tools talk to a tenant's own store, not to api.answerhatch.com, so they are
-// listed separately and checked by their own tests.
+// The full tool set this server serves from code it can see. TOOLS stays the
+// AnswerHatch API surface (test/contract.test.js holds it to the API contract);
+// the commerce tools talk to a tenant's own store, not to api.answerhatch.com,
+// so they are listed separately and checked by their own tests. The operator
+// lane is not here at all: its tools are listed by the console at startup, so
+// the token decides the set and there is no list in this repository to drift
+// from it. servedTools() is what the server and the call funnel both use.
 export const ALL_TOOLS = [...TOOLS, ...ECOMMERCE_TOOLS];
+
+const LOCAL_TOOL_NAMES = ALL_TOOLS.map((t) => t.name);
+
+function operatorBridge() {
+  return getOperatorBridge({ reservedNames: LOCAL_TOOL_NAMES });
+}
+
+// Everything this process serves right now: the two static lanes, plus whatever
+// the console listed for an operator token. Cached against the bridge, because
+// rebuilding it means converting a JSON Schema per tool per call.
+let servedCache = { bridge: null, tools: null };
+
+async function servedTools() {
+  const bridge = operatorBridge();
+  if (!bridge) return ALL_TOOLS;
+  if (servedCache.bridge === bridge && servedCache.tools) return servedCache.tools;
+  const tools = [...ALL_TOOLS, ...(await bridge.descriptors())];
+  servedCache = { bridge, tools };
+  return tools;
+}
 
 function content(text, isError) {
   const out = { content: [{ type: "text", text: scrub(text) }] };
@@ -471,22 +498,43 @@ function content(text, isError) {
   return out;
 }
 
+/** Scrub a result the bridge took off the wire without reshaping it. The
+ * bridge scrubs its own text against the environment's secrets; this is the
+ * session token's turn, so a console answer that echoed a token from either
+ * lane comes back masked. */
+function scrubResult(result) {
+  const secrets = secretValues(process.env, [bearer()]);
+  return {
+    ...result,
+    content: (result.content ?? []).map((block) =>
+      block && typeof block.text === "string" ? { ...block, text: scrubSecrets(block.text, secrets) } : block
+    ),
+  };
+}
+
 /** Run a tool by name and return MCP content. The server and the tests both
  * go through here, so error shaping is tested rather than assumed. */
 export async function callTool(name, args = {}) {
-  const tool = ALL_TOOLS.find((t) => t.name === name);
-  if (!tool) return content("unknown tool: " + name, true);
-  try {
-    return content(await tool.impl(args), false);
-  } catch (err) {
-    return content(err instanceof ToolError ? err.message : String(err), true);
+  const tool = (await servedTools()).find((t) => t.name === name);
+  if (tool) {
+    try {
+      const result = await tool.impl(args);
+      return tool.rawResult ? scrubResult(result) : content(result, false);
+    } catch (err) {
+      return content(err instanceof ToolError ? err.message : String(err), true);
+    }
   }
+  // A tool the console listed after startup (the status tool re-reads the list)
+  // is served even though the client has not re-listed yet.
+  const bridge = operatorBridge();
+  if (bridge?.serves(name)) return bridge.callTool(name, args);
+  return content("unknown tool: " + name, true);
 }
 
 export async function createServer() {
   const { McpServer } = await import("@modelcontextprotocol/sdk/server/mcp.js");
   const server = new McpServer({ name: "answerhatch", version: PKG_VERSION });
-  for (const tool of ALL_TOOLS) {
+  for (const tool of await servedTools()) {
     server.registerTool(
       tool.name,
       {
@@ -502,6 +550,9 @@ export async function createServer() {
 }
 
 async function main() {
+  // argv is read here and nowhere else, so a client that passes an argument
+  // this server does not know is simply ignored, as it always was.
+  if (process.argv.slice(2).includes("--operator")) requestOperatorLaneFromCli();
   const { StdioServerTransport } = await import(
     "@modelcontextprotocol/sdk/server/stdio.js"
   );

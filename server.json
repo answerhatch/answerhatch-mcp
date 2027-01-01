@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-10-17/server.schema.json",
   "name": "io.github.answerhatch/answerhatch-mcp",
   "title": "AnswerHatch",
-  "description": "Onboard a domain to a cite-or-refuse answer widget from your agent, and answer live store facts read-only: sign up, register, prove control, crawl, embed, then quote price, variants, stock, policies and shipping with citations.",
+  "description": "Onboard a domain to a cite-or-refuse answer widget from your agent, and answer live store facts read-only: sign up, register, prove control, crawl, embed, then quote price, variants, stock, policies and shipping with citations. With a staff-minted operator token the same process also drives the AnswerHatch Management Console for the whole estate.",
   "version": "0.3.0",
   "websiteUrl": "https://answerhatch.com",
   "repository": {
@@ -68,6 +68,42 @@
         {
           "name": "ECOMMERCE_HTTP_TIMEOUT_MS",
           "description": "Deadline for every outbound store call, in milliseconds. Defaults to 8000, clamped to 250 to 60000.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "ANSWERHATCH_OPERATOR_TOKEN",
+          "description": "Staff-minted ah_op_ bearer token for the Management Console operator lane, from the MCP view at answerhatch.com/internal. Set it to switch the lane on: the token's scope decides which operator tools appear. Never logged or returned in tool output.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "ANSWERHATCH_OPERATOR_URL",
+          "description": "URL of the console's MCP endpoint. Defaults to /api/mcp/operator on the configured API base. Refused unless it is https and resolves to a public address, or to loopback with ANSWERHATCH_ALLOW_LOCAL_OPERATOR=1.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "ANSWERHATCH_OPERATOR_PREFIX",
+          "description": "Prefix for the operator tool names, such as operator_. Use it when one server serves the tenant, commerce and operator lanes together and a name is already taken.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "ANSWERHATCH_OPERATOR",
+          "description": "Set to 1 to switch the operator lane on without a token, which serves the status tool so the missing token can be reported. The same as starting the server with --operator.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "ANSWERHATCH_ALLOW_LOCAL_OPERATOR",
+          "description": "Set to 1 only to point the operator lane at a development console on this machine. It accepts loopback over plain http and nothing else private: link-local, private and metadata addresses stay refused.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "ANSWERHATCH_OPERATOR_TIMEOUT_MS",
+          "description": "Deadline for one operator request, in milliseconds. Defaults to 8000, clamped to 250 to 60000.",
           "isRequired": false,
           "isSecret": false
         }

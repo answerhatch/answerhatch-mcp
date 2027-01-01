@@ -1,7 +1,7 @@
 {
   "name": "answerhatch-mcp",
   "version": "0.3.0",
-  "description": "MCP server for AnswerHatch: onboard a domain to a cite-or-refuse answer widget from your agent (sign in, register a domain, prove control by DNS, a file, or a meta tag, crawl, collect the embed snippet), and answer live store facts read-only (price, variants, stock, published policies, shipping bands) with citations.",
+  "description": "MCP server for AnswerHatch: onboard a domain to a cite-or-refuse answer widget from your agent (sign in, register a domain, prove control by DNS, a file, or a meta tag, crawl, collect the embed snippet), answer live store facts read-only (price, variants, stock, published policies, shipping bands) with citations, and, with a staff-minted operator token, drive the AnswerHatch Management Console for the whole estate.",
   "license": "MIT",
   "author": "AnswerHatch (https://answerhatch.com)",
   "homepage": "https://answerhatch.com",
@@ -21,7 +21,9 @@
     "index.js",
     "ecommerce-tools.js",
     "store-backends.js",
+    "operator-tools.js",
     "ssrf-guard.js",
+    "redact.js",
     "docs/",
     "README.md",
     "LICENSE",
